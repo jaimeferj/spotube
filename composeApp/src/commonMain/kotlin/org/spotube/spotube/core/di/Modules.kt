@@ -43,6 +43,7 @@ import org.spotube.spotube.core.remote.RemotePlaybackController
 import org.spotube.spotube.core.shortcuts.AppShortcuts
 import org.spotube.spotube.core.scrobble.ScrobbleManager
 import org.spotube.spotube.core.playback.CollectionPlaybackHelper
+import org.spotube.spotube.core.playback.TrackRadio
 import org.spotube.spotube.core.server.AlternativeTracksRepository
 import org.spotube.spotube.core.server.CacheManager
 import org.spotube.spotube.core.server.LocalServer
@@ -348,7 +349,8 @@ val sharedModules = module {
     single { RemoteControlService(get(), get(), get()) } withOptions {
         createdAtStart()
     }
-    single { RemotePlaybackController(get(), get(), get(), get(), get()) }
+    single { TrackRadio(get()) }
+    single { RemotePlaybackController(get(), get(), get(), get(), get(), get()) }
     single { AppShortcuts(get(), get(), get()) }
     singleOf(::JamRoomClient)
     single {

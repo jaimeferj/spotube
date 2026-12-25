@@ -24,9 +24,12 @@ import org.spotube.spotube.core.audioplayer.QueueEntry
 import org.spotube.spotube.core.jam.JamRole
 import org.spotube.spotube.core.jam.JamRoomService
 import org.spotube.spotube.core.playback.CollectionPlaybackHelper
+import org.spotube.spotube.core.playback.TrackRadio
 import org.spotube.spotube.modules.blacklist.BlacklistRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -45,6 +48,9 @@ import org.spotube.spotube.core.i18n.getString
 import spotube.composeapp.generated.resources.Res
 import spotube.composeapp.generated.resources.jam_queue_added_track
 import spotube.composeapp.generated.resources.jam_queue_added_tracks
+import spotube.composeapp.generated.resources.radio_start_failed
+import spotube.composeapp.generated.resources.radio_starting
+import spotube.composeapp.generated.resources.radio_unavailable
 
 enum class PlaybackDestinationAction {
     Play,
@@ -112,7 +118,8 @@ class RemotePlaybackController(
     private val collectionPlaybackHelper: CollectionPlaybackHelper,
     private val audioPlayerQueue: AudioPlayerQueue,
     private val blacklistRepository: BlacklistRepository,
-    private val jamRoomService: JamRoomService) : KoinComponent {
+    private val jamRoomService: JamRoomService,
+    private val trackRadio: TrackRadio) : KoinComponent {
     private val logger = Logger.withTag("RemotePlaybackController")
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -178,6 +185,36 @@ class RemotePlaybackController(
     fun requestTracksPlayNext(tracks: List<MetadataTrack>, title: String) {
         if (tracks.isEmpty()) return
         request(PlaybackDestinationRequest.Tracks(title, PlaybackDestinationAction.PlayNext, tracks))
+    }
+
+    // ---------- Radio ----------
+
+    private var radioJob: Job? = null
+
+    /**
+     * Replaces the queue with [track] followed by its radio. The tracks are fetched before anything
+     * is loaded: a queue holding only the seed would make endless playback add its own
+     * recommendations on top. Starting another radio cancels one that is still being fetched.
+     */
+    fun requestRadio(track: MetadataTrack) {
+        if (jamRoomService.role.value == JamRole.Guest) return
+        radioJob?.cancel()
+        radioJob = scope.launch {
+            _events.emit(getString(Res.string.radio_starting, track.title))
+            try {
+                val radio = trackRadio.tracksFor(track)
+                if (radio.isEmpty()) {
+                    _events.emit(getString(Res.string.radio_unavailable))
+                    return@launch
+                }
+                request(PlaybackDestinationRequest.Tracks(track.title, PlaybackDestinationAction.Play, listOf(track) + radio))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logger.e(e) { "Failed to start the radio of ${track.title}" }
+                _events.emit(getString(Res.string.radio_start_failed))
+            }
+        }
     }
 
     // ---------- Picker resolution ----------
@@ -390,7 +427,7 @@ class RemotePlaybackController(
     private fun executeOnRemote(request: PlaybackDestinationRequest) {
         scope.launch {
             try {
-                val command = when (request) {
+                val commands = when (request) {
                     is PlaybackDestinationRequest.Collection -> {
                         val source = when (request.type) {
                             RemoteCollectionType.Playlist -> "spotube://playlist/${request.id}"
@@ -398,26 +435,29 @@ class RemotePlaybackController(
                             RemoteCollectionType.ArtistTopTracks -> "spotube://artist/${request.id}"
                             RemoteCollectionType.SavedTracks -> "spotube://saved_tracks"
                         }
-                        when (request.action) {
+                        listOf(when (request.action) {
                             PlaybackDestinationAction.Play -> RemoteControlCommand.Play(source, request.shuffle)
                             PlaybackDestinationAction.AddToQueue -> RemoteControlCommand.AddToQueue(source)
                             PlaybackDestinationAction.PlayNext -> RemoteControlCommand.PlayNext(source)
-                        }
+                        })
                     }
 
-                    is PlaybackDestinationRequest.Track -> when (request.action) {
+                    is PlaybackDestinationRequest.Track -> listOf(when (request.action) {
                         PlaybackDestinationAction.Play -> RemoteControlCommand.PlayTrack(request.track)
                         PlaybackDestinationAction.AddToQueue -> RemoteControlCommand.AddTrackToQueue(request.track)
                         PlaybackDestinationAction.PlayNext -> RemoteControlCommand.PlayTrackNext(request.track)
-                    }
+                    })
 
                     is PlaybackDestinationRequest.Tracks -> when (request.action) {
-                        PlaybackDestinationAction.Play -> RemoteControlCommand.PlayTracksNext(request.tracks)
-                        PlaybackDestinationAction.AddToQueue -> RemoteControlCommand.AddTracksToQueue(request.tracks)
-                        PlaybackDestinationAction.PlayNext -> RemoteControlCommand.PlayTracksNext(request.tracks)
+                        // No "play these tracks" command: replace the queue with the first, then append the rest
+                        PlaybackDestinationAction.Play -> listOf(
+                            RemoteControlCommand.PlayTrack(request.tracks.first()),
+                            RemoteControlCommand.AddTracksToQueue(request.tracks.drop(1)))
+                        PlaybackDestinationAction.AddToQueue -> listOf(RemoteControlCommand.AddTracksToQueue(request.tracks))
+                        PlaybackDestinationAction.PlayNext -> listOf(RemoteControlCommand.PlayTracksNext(request.tracks))
                     }
                 }
-                remoteControlClient.sendCommand(command)
+                commands.forEach { remoteControlClient.sendCommand(it) }
                 logger.i { "Sent remote ${request.action} for ${request.title}" }
             } catch (e: Exception) {
                 logger.e(e) { "Failed to send remote playback command" }
