@@ -17,6 +17,7 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
@@ -440,5 +441,60 @@ class AudioPlayerTest {
         player.removeMediaItem(item)
 
         assertTrue(player.playlistFlow.value.isEmpty())
+    }
+
+    // --- Replacing the queue while playing ---
+
+    /** As URLs, the form VLC reports back and the app uses. */
+    private fun audioUrlItems(count: Int): List<MediaItem> =
+        audioFiles.take(count).map { mediaItem("file://${it.absolutePath}", it.nameWithoutExtension) }
+
+    /** Plays [item] from its last second or so, so the list moves on by itself. */
+    private suspend fun awaitPlayingThenSkipToEnd(item: MediaItem) {
+        withTimeout(6.seconds) {
+            while (player.playerStateFlow.value != PlayerState.PLAYING ||
+                player.durationFlow.value == Duration.ZERO) delay(50.milliseconds)
+        }
+        delay(300.milliseconds)
+        assertEquals(item.url, player.currentMediaItemFlow.value?.url)
+        player.seekTo(player.durationFlow.value - 700.milliseconds)
+        delay(2.seconds)
+    }
+
+    @Test
+    fun `load while playing keeps the start item current when the queue also has the old one`() = runBlocking {
+        val items = audioUrlItems(5)
+        player.load(items.take(2), autoPlay = true, startPosition = 0)
+        awaitState(PlayerState.PLAYING)
+        delay(500.milliseconds)
+
+        player.load(listOf(items[2], items[3], items[0]), autoPlay = true, startPosition = 0)
+        delay(1500.milliseconds)
+
+        assertEquals(items[2].url, player.currentMediaItemFlow.value?.url)
+    }
+
+    @Test
+    fun `the list moves on to the second item after the first load`() = runBlocking {
+        val items = audioUrlItems(3)
+        player.load(items, autoPlay = true, startPosition = 0)
+
+        awaitPlayingThenSkipToEnd(items[0])
+
+        assertEquals(items[1].url, player.currentMediaItemFlow.value?.url)
+    }
+
+    @Test
+    fun `the list moves on to the second item after replacing the queue`() = runBlocking {
+        val items = audioUrlItems(5)
+        player.load(items.take(2), autoPlay = true, startPosition = 0)
+        awaitState(PlayerState.PLAYING)
+        delay(500.milliseconds)
+        player.load(listOf(items[2], items[3], items[0]), autoPlay = true, startPosition = 0)
+        delay(500.milliseconds)
+
+        awaitPlayingThenSkipToEnd(items[2])
+
+        assertEquals(items[3].url, player.currentMediaItemFlow.value?.url)
     }
 }

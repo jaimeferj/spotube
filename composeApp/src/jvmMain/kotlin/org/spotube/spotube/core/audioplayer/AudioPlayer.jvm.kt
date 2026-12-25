@@ -105,6 +105,12 @@ actual class AudioPlayer actual constructor(context: Any) : AudioPlayerInterface
     private val currentPlaylist = mutableListOf<MediaItem>()
 
     private var currentIndex = -1
+    /**
+     * The index a requested track will start at. When one replaces a playing track, libVLC's
+     * nextItem still reports the old track, so its item can't be looked up. nextItem doesn't
+     * always come (not for the first track), so `playing` drops the leftover.
+     */
+    @Volatile
     private var pendingNextIndex: Int? = null
     private var shuffleEnabled = false
     private var disposed = false
@@ -175,6 +181,8 @@ actual class AudioPlayer actual constructor(context: Any) : AudioPlayerInterface
 
             override fun playing(mediaPlayer: MediaPlayer) {
                 hasStartedPlayback = true
+                // Without the lock: stopping a track holds it while waiting for these callbacks.
+                pendingNextIndex = null
                 _playerState.tryEmit(PlayerState.PLAYING)
                 volumeReapplyCount.set(0)
                 mediaPlayer.submit { if (!disposed) mediaPlayer.audio().setVolume(fadedVlcVolume()) }
@@ -312,6 +320,7 @@ actual class AudioPlayer actual constructor(context: Any) : AudioPlayerInterface
                 mediaListPlayer.controls().setPause(false)
             } else {
                 applyTrackGainDirect(currentPlaylist.getOrNull(currentIndex)?.url)
+                pendingNextIndex = currentIndex
                 mediaListPlayer.controls().play(currentIndex)
             }
         }
@@ -434,6 +443,7 @@ actual class AudioPlayer actual constructor(context: Any) : AudioPlayerInterface
 
             hasStartedPlayback = false
             applyTrackGainDirect(currentPlaylist[normalizedStartPosition].url)
+            pendingNextIndex = normalizedStartPosition.takeIf { autoPlay }
             if (autoPlay) {
                 mediaListPlayer.controls().play(normalizedStartPosition)
             } else {
