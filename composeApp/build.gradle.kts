@@ -668,7 +668,14 @@ RustAndroidTarget.entries.forEach { target ->
 run {
     val isLinuxArm64Host = System.getProperty("os.name").lowercase().contains("linux") &&
         System.getProperty("os.arch").lowercase() in setOf("aarch64", "arm64")
-    if (isLinuxArm64Host) {
+    // -PprebuiltAndroidRust=<dir with <abi>/libcompose_app.so> packages those libraries instead of cross-compiling.
+    val prebuiltAndroidRust = providers.gradleProperty("prebuiltAndroidRust").orNull
+    if (prebuiltAndroidRust != null) {
+        android.sourceSets.getByName("main").jniLibs.srcDir(prebuiltAndroidRust)
+        // Already stripped, and stripping needs the NDK
+        android.packaging.jniLibs.keepDebugSymbols += "**/*.so"
+    }
+    if (isLinuxArm64Host || prebuiltAndroidRust != null) {
         // Gobley generates the UniFFI bindings from the first Android build's library by default; use the host's.
         uniffi {
             generateFromLibrary {
@@ -677,6 +684,10 @@ run {
         }
         tasks.matching { it.name.startsWith("cargoBuildAndroid") || it.name.startsWith("rustUpTargetAddAndroid") }
             .configureEach { enabled = false }
+        if (prebuiltAndroidRust != null) {
+            tasks.matching { it.name.startsWith("findDynamicLibrariesAndroid") || it.name.startsWith("copyAndroidAndroid") }
+                .configureEach { enabled = false }
+        }
     }
 }
 
