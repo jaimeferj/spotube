@@ -53,7 +53,7 @@ for _ in $(seq 24); do
 done
 [ -n "$run" ] || die "no workflow run started; check https://github.com/$REPO/actions"
 echo "Run: https://github.com/$REPO/actions/runs/$run"
-until [ "$(gh run view "$run" -R "$REPO" --json status --jq .status || true)" = completed ]; do sleep 20; done
+until [ "$(gh run view "$run" -R "$REPO" --json status --jq .status || true)" = completed ]; do sleep 10; done
 [ "$(gh run view "$run" -R "$REPO" --json conclusion --jq .conclusion)" = success ] || die "the build failed"
 
 work=$(mktemp -d)
