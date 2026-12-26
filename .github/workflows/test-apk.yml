@@ -1,0 +1,90 @@
+name: Test APK
+
+# Personal test build for this fork only; it is not part of any pull request.
+# Builds the commit pinned in test-apk/commit. test-apk/build.sh updates that file, waits for this workflow,
+# then signs and publishes the APK from the developer's computer, so no signing key is ever stored on GitHub.
+
+on:
+  push:
+    branches: [build/start-radio-apk]
+    paths: ['test-apk/commit', '.github/workflows/test-apk.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-apk
+  cancel-in-progress: true
+
+jobs:
+  android:
+    name: Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Read the pinned commit
+        id: pin
+        run: |
+          COMMIT=$(tr -d '[:space:]' < test-apk/commit)
+          [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::test-apk/commit is not a full commit SHA"; exit 1; }
+          echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
+          echo "version_code=$((6300 + GITHUB_RUN_NUMBER))" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.pin.outputs.commit }}
+          persist-credentials: false
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+
+      # Same pin as ci.yml: Gobley doesn't support Cargo 1.100+ yet
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@1.99.1
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: composeApp
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: false
+
+      # The release build type needs some key. This one is discarded with the runner; the APK is signed again later.
+      - name: Create a throwaway signing key
+        run: |
+          keytool -genkeypair -keystore "$RUNNER_TEMP/throwaway.jks" -storepass throwaway -keypass throwaway \
+            -alias throwaway -keyalg RSA -keysize 2048 -validity 30 -dname "CN=Throwaway CI key"
+          cat > composeApp/local.properties <<PROPS
+          release.signing.storeFile=$RUNNER_TEMP/throwaway.jks
+          release.signing.storePassword=throwaway
+          release.signing.keyAlias=throwaway
+          release.signing.keyPassword=throwaway
+          PROPS
+
+      - name: Build the APK
+        run: |
+          chmod +x gradlew
+          ./gradlew :composeApp:assembleNightlyRelease -Pnightly=true -PbuildNumber=${{ steps.pin.outputs.version_code }}
+
+      - name: Collect the APK
+        run: |
+          mkdir out
+          cp composeApp/build/outputs/apk/nightly/release/*.apk out/unsigned.apk
+          git rev-parse HEAD > out/commit
+          echo "${{ steps.pin.outputs.version_code }}" > out/version-code
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: test-apk
+          path: out/
+          retention-days: 7
